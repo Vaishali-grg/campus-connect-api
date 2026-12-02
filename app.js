@@ -9,6 +9,8 @@ import usersRouter from './routes/users.js';
 import authRouter from './routes/auth.js';
 
 const app = express();
+// Behind the hosting platform's proxy: trust the first proxy, so req.ip is the real visitor
+app.set('trust proxy', 1);
 
 // Limit login attempts (skipped while tests are running)
 const loginLimiter = rateLimit({
@@ -21,17 +23,37 @@ const loginLimiter = rateLimit({
 });
 
 // Middleware: runs on every request, in this order
-app.use(cors({ exposedHeaders: ['X-Total-Count', 'X-Cache'] }));
+// Only the real website may call the API from a browser (comma-separated list in CORS_ORIGIN)
+const allowedOrigins = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(cors({
+  origin: allowedOrigins.length ? allowedOrigins : true,
+  exposedHeaders: ['X-Total-Count', 'X-Cache'],
+}));
 app.use(helmet());
 app.use(express.json());
+// One JSON object per request: easy to search in the platform's log viewer
+const jsonLog = (tokens, req, res) => JSON.stringify({
+  time: new Date().toISOString(),
+  method: tokens.method(req, res),
+  url: tokens.url(req, res),
+  status: Number(tokens.status(req, res)),
+  ms: Number(tokens['response-time'](req, res)),
+});
 if (process.env.NODE_ENV !== 'test' && process.env.LOG_REQUESTS !== 'off') {
-  app.use(morgan('dev'));
+  app.use(morgan(process.env.NODE_ENV === 'production' ? jsonLog : 'dev'));
 }
 
 // Routes
 app.get('/', (req, res) => {
   res.json({ message: 'CampusConnect API is running' });
 });
+
+// Liveness: is the process up? No database call, so monitors can ping it cheaply
+app.get('/healthz', (req, res) => res.json({ status: 'ok' }));
 
 // Health check: is the app alive and can it reach the database?
 app.get('/health', async (req, res) => {
